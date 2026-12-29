@@ -99,7 +99,6 @@ class Tooltip {
         const [ax, ay] = this._anchor.get_transformed_position();
         const [aw, ah] = this._anchor.get_transformed_size();
         const [, width] = this._box.get_preferred_width(-1);
-        const [, height] = this._box.get_preferred_height(width);
 
         let x = Math.round(ax + aw / 2 - width / 2);
         const y = Math.round(ay + ah + 6);
@@ -111,7 +110,6 @@ class Tooltip {
         }
 
         this._box.set_position(x, y);
-        void height;
     }
 
     destroy() {
@@ -155,6 +153,14 @@ class Indicator extends PanelMenu.Button {
             reactive: false,
         });
         this.menu.addMenuItem(this._statusItem);
+
+        this._hintItem = new PopupMenu.PopupMenuItem('', {
+            reactive: false,
+            style_class: 'warp-menu-hint',
+        });
+        this._hintItem.visible = false;
+        this.menu.addMenuItem(this._hintItem);
+
         this.menu.addMenuItem(new PopupMenu.PopupSeparatorMenuItem());
 
         this._toggleItem = new PopupMenu.PopupMenuItem('Connect');
@@ -239,6 +245,10 @@ class Indicator extends PanelMenu.Button {
 
         this._statusItem.label.text = buildMenuStatusText(this._status);
 
+        const hint = this._status?.hint;
+        this._hintItem.label.text = hint ?? '';
+        this._hintItem.visible = Boolean(hint);
+
         const active = state === 'connected' || state === 'connecting';
         this._toggleItem.label.text = active ? 'Disconnect' : 'Connect';
         this._toggleItem.setSensitive(Boolean(this._status) && state !== 'error');
@@ -248,12 +258,16 @@ class Indicator extends PanelMenu.Button {
     }
 
     async _toggleConnection() {
+        const cli = warpCliPath();
+        if (!cli)
+            return;
+
         const active = this._status?.state === 'connected' ||
             this._status?.state === 'connecting';
         const command = active ? 'disconnect' : 'connect';
 
         try {
-            await runCommand([warpCliPath(), command]);
+            await runCommand([cli, command]);
         } catch (e) {
             console.error(`cloudflare-warp-status: ${command} failed: ${e.message ?? e}`);
         }

@@ -2,6 +2,8 @@
   "name": "Cloudflare WARP Status",
   "description": "Show the connection status of the Cloudflare WARP (warp-cli) client in the top bar, with connection details on hover.",
   "uuid": "cloudflarewarpstatus@nova.com",
+  "version": 1,
+  "url": "https://github.com/NovaH00/cloudflare-warp-status-gnome-extension",
   "shell-version": [
     "46"
   ]

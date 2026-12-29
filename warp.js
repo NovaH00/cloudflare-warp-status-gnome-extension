@@ -11,12 +11,60 @@ import Gio from 'gi://Gio';
 
 const TUNNEL_INTERFACE = 'CloudflareWARP';
 
+const DAEMON_HINT = 'Start it with: sudo systemctl start warp-svc';
+
+// Human readable wording for the daemon's status/error reason identifiers.
+// Keys are matched as-is (serde variant names) and as legacy display strings.
+const REASON_TEXT = {
+    Manual: 'Disconnected manually',
+    'Manual Disconnection': 'Disconnected manually',
+    DisabledForWiFi: 'Disabled on Wi-Fi',
+    'Disabled for WiFi': 'Disabled on Wi-Fi',
+    DisabledForEthernet: 'Disabled on Ethernet',
+    'Disabled for Ethernet': 'Disabled on Ethernet',
+    DisabledForNetwork: 'Disabled for this network',
+    'Disabled for Network': 'Disabled for this network',
+    DisabledByOverride: 'Disabled by override',
+    'Disabled by Override': 'Disabled by override',
+    Paused: 'Paused',
+    EmergencyDisconnect: 'Emergency disconnect',
+    SettingsChanged: 'Settings changed',
+    RegistrationChanged: 'Registration changed',
+    InternalTunnelError: 'Internal tunnel error',
+    InternalmTLSError: 'Internal mTLS error',
+    mTLSError: 'mTLS error',
+    NoNetwork: 'No network',
+    RegistrationMissing: 'Not registered',
+    FailedToSetMtls: 'Could not set up mTLS',
+    ConnectivityCheckFailed: 'Connectivity check failed',
+    Port53Bound: 'Port 53 is in use',
+    ProxyAddressBound: 'Proxy address is in use',
+    TLSInterceptionBlockingDOH: 'TLS interception blocking DoH',
+    CaptivePortalDetected: 'Captive portal detected',
+    CaptivePortalTimedOut: 'Captive portal timed out',
+    Timeout: 'Timed out',
+    Unknown: 'Unknown reason',
+};
+
+// Hints shown underneath a status message when the problem has an easy fix.
+const REASON_HINTS = {
+    RegistrationMissing: 'Register first: warp-cli registration new',
+    NoNetwork: 'Connect to a network first',
+};
+
 // ---------------------------------------------------------------------------
 // Locating helper binaries
 // ---------------------------------------------------------------------------
 
 export function warpCliPath() {
-    return GLib.find_program_in_path('warp-cli') ?? '/usr/bin/warp-cli';
+    const found = GLib.find_program_in_path('warp-cli');
+    if (found)
+        return found;
+    for (const candidate of ['/usr/bin/warp-cli', '/usr/local/bin/warp-cli']) {
+        if (GLib.file_test(candidate, GLib.FileTest.IS_EXECUTABLE))
+            return candidate;
+    }
+    return null;
 }
 
 export function ipPath() {
@@ -151,22 +199,40 @@ export function formatHealth(health) {
     return String(health);
 }
 
+export function humanize(value) {
+    if (value == null)
+        return null;
+    if (REASON_TEXT[value])
+        return REASON_TEXT[value];
+    const split = splitCamel(value);
+    return REASON_TEXT[split] ?? split;
+}
+
 export function formatReason(reason) {
     if (reason == null)
         return null;
     if (typeof reason === 'string')
-        return splitCamel(reason);
+        return humanize(reason);
     if (typeof reason === 'object') {
         const key = Object.keys(reason)[0];
         if (!key)
             return null;
-        const base = splitCamel(key);
+        const base = humanize(key);
         const value = reason[key];
         if (typeof value === 'string')
-            return `${base} (${splitCamel(value)})`;
+            return `${base} (${humanize(value)})`;
         return base;
     }
     return String(reason);
+}
+
+function reasonHint(reason) {
+    if (reason == null)
+        return null;
+    const key = typeof reason === 'string'
+        ? reason
+        : Object.keys(reason)[0];
+    return key ? REASON_HINTS[key] ?? null : null;
 }
 
 // ---------------------------------------------------------------------------
@@ -174,21 +240,79 @@ export function formatReason(reason) {
 // ---------------------------------------------------------------------------
 
 /**
+ * Parse output of older warp-cli versions that do not support JSON output.
+ * Returns null when the text is not recognised.
+ */
+function parsePlainStatus(stdout, stderr) {
+    const combined = `${stdout}\n${stderr}`;
+
+    if (/Unable to connect to the CloudflareWARP daemon/i.test(combined)) {
+        return {
+            state: 'error',
+            message: 'Daemon not running',
+            hint: DAEMON_HINT,
+        };
+    }
+
+    const match = combined.match(/Status update:\s*(Connected|Disconnected|Connecting|Unable)/i);
+    if (!match)
+        return null;
+
+    switch (match[1].toLowerCase()) {
+    case 'connected': {
+        const health = combined.match(/Network(?: Health)?:\s*([^)\n]+)/i);
+        return {
+            state: 'connected',
+            health: health?.[1]?.trim() ?? null,
+            raw: 'Connected',
+        };
+    }
+    case 'disconnected': {
+        const reason = combined.match(/Reason:\s*([^\n]+)/i);
+        return {
+            state: 'disconnected',
+            reason: reason?.[1]?.trim() ?? null,
+            raw: 'Disconnected',
+        };
+    }
+    case 'connecting':
+        return {state: 'connecting', raw: 'Connecting'};
+    default: {
+        const reason = combined.match(/Reason:\s*([^\n]+)/i);
+        return {
+            state: 'error',
+            message: reason ? `Unable: ${humanize(reason[1].trim())}` : 'Unable',
+            raw: 'Unable',
+        };
+    }
+    }
+}
+
+/**
  * Query the daemon status. Resolves to:
  *   {state: 'connected'|'connecting'|'disconnected'|'error',
- *    health, reason, edgeIp, message, raw}
+ *    health, reason, edgeIp, message, hint, raw}
  */
 export async function fetchStatus(cancellable = null) {
+    const cli = warpCliPath();
+    if (!cli) {
+        return {
+            state: 'error',
+            message: 'warp-cli not found',
+            hint: 'Install the Cloudflare WARP client (cloudflare-warp)',
+        };
+    }
+
     let result;
     try {
-        result = await runCommand([warpCliPath(), '-j', 'status'], cancellable);
+        result = await runCommand([cli, '-j', 'status'], cancellable);
     } catch (e) {
         if (cancellable?.is_cancelled())
             throw e;
         return {
             state: 'error',
             message: 'warp-cli could not be started',
-            raw: String(e.message ?? e),
+            hint: String(e.message ?? e),
         };
     }
 
@@ -200,20 +324,30 @@ export async function fetchStatus(cancellable = null) {
     }
 
     if (!data || typeof data !== 'object') {
+        const plain = parsePlainStatus(result.stdout, result.stderr);
+        if (plain)
+            return plain;
+
+        const stderr = result.stderr.trim();
         return {
             state: 'error',
-            message: result.stderr.trim() || 'Unexpected output from warp-cli',
+            message: 'Unexpected output from warp-cli',
+            hint: stderr || 'Run "warp-cli status" in a terminal for details',
         };
     }
 
     if (data.code) {
-        const daemonDown = data.code === 'FailedToConnectToDaemon';
+        if (data.code === 'FailedToConnectToDaemon') {
+            return {
+                state: 'error',
+                message: 'Daemon not running',
+                hint: DAEMON_HINT,
+            };
+        }
         return {
             state: 'error',
-            daemonDown,
-            message: daemonDown
-                ? 'Daemon not running'
-                : (data.error ?? splitCamel(data.code)),
+            message: humanize(data.code),
+            hint: data.error ?? null,
         };
     }
 
@@ -222,7 +356,8 @@ export async function fetchStatus(cancellable = null) {
     case 'Connected':
         return {
             state: 'connected',
-            health: data.network_health ?? null,
+            // Newer clients report the network health state in `reason`
+            health: data.network_health ?? data.reason ?? null,
             edgeIp: data.edge_connection_source_ip ?? null,
             raw,
         };
@@ -235,6 +370,7 @@ export async function fetchStatus(cancellable = null) {
             state: 'error',
             reason: data.reason ?? null,
             message: `Unable: ${formatReason(data.reason) ?? 'unknown'}`,
+            hint: reasonHint(data.reason),
             raw,
         };
     default:
@@ -246,11 +382,24 @@ export async function fetchStatus(cancellable = null) {
     }
 }
 
+/** Drop placeholder endpoints such as "::" or "0.0.0.0". */
+function validEndpoint(value) {
+    if (typeof value !== 'string')
+        return null;
+    const trimmed = value.trim();
+    if (!trimmed || trimmed === '::' || trimmed === '0.0.0.0')
+        return null;
+    return trimmed;
+}
+
 /** Collect tunnel interface addresses, endpoints and traffic counters. */
 export async function fetchDetails(cancellable = null) {
     const details = {};
+    const cli = warpCliPath();
+    if (!cli)
+        return details;
 
-    const statsPromise = runCommand([warpCliPath(), '-j', 'tunnel', 'stats'],
+    const statsPromise = runCommand([cli, '-j', 'tunnel', 'stats'],
         cancellable).catch(() => null);
 
     const ipPromise = (async () => {
@@ -271,14 +420,19 @@ export async function fetchDetails(cancellable = null) {
             stats = null;
         }
         if (stats && !stats.code) {
-            const edgeInfo = deepFind(stats, 'edge_info');
-            details.edgeV4 = edgeInfo?.v4_endpoint ?? null;
-            details.edgeV6 = edgeInfo?.v6_endpoint ?? null;
+            const edgeInfo = deepFind(stats, 'edge_info') ?? {};
+            details.edgeV4 = validEndpoint(deepFind(stats, 'v4_endpoint') ?? edgeInfo.v4_endpoint);
+            details.edgeV6 = validEndpoint(deepFind(stats, 'v6_endpoint') ?? edgeInfo.v6_endpoint);
             details.bytesSent = deepFind(stats, 'bytes_sent');
             details.bytesReceived = deepFind(stats, 'bytes_received');
             details.latencyMs = deepFind(stats, 'estimated_latency_ms');
             details.loss = deepFind(stats, 'estimated_loss');
-            details.handshakeSeconds = deepFind(stats, 'time_since_handshake');
+            details.handshakeSeconds =
+                deepFind(stats, 'secs_since_last_handshake') ??
+                deepFind(stats, 'time_since_handshake');
+            details.protocol = deepFind(stats, 'protocol') ?? null;
+            const edge = deepFind(stats, 'edge');
+            details.colo = edge && typeof edge === 'object' ? edge.colo ?? null : null;
         }
     }
 
@@ -329,8 +483,14 @@ export function buildTooltipText(status, details) {
             lines.push(`Tunnel IP: ${ips.join(', ')}`);
 
         const edge = status.edgeIp ?? details?.edgeV4 ?? details?.edgeV6;
-        if (edge)
-            lines.push(`Edge: ${edge}`);
+        if (edge) {
+            lines.push(details?.colo
+                ? `Edge: ${edge} (${details.colo})`
+                : `Edge: ${edge}`);
+        }
+
+        if (details?.protocol)
+            lines.push(`Protocol: ${details.protocol}`);
 
         const stats = [];
         if (typeof details?.latencyMs === 'number')
@@ -360,8 +520,12 @@ export function buildTooltipText(status, details) {
             : 'Cloudflare WARP: Disconnected';
     }
     case 'error':
-    default:
-        return `Cloudflare WARP: ${status.message ?? 'Unknown'}`;
+    default: {
+        const lines = [`Cloudflare WARP: ${status.message ?? 'Unknown'}`];
+        if (status.hint)
+            lines.push(status.hint);
+        return lines.join('\n');
+    }
     }
 }
 
