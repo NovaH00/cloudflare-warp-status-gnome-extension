@@ -113,9 +113,14 @@ class Tooltip {
     }
 
     destroy() {
-        this._box?.destroy();
-        this._box = null;
-        this._label = null;
+        if (this._label) {
+            this._label.destroy();
+            this._label = null;
+        }
+        if (this._box) {
+            this._box.destroy();
+            this._box = null;
+        }
     }
 }
 
@@ -132,9 +137,14 @@ class Indicator extends PanelMenu.Button {
         this._refreshing = false;
         this._hovered = false;
         this._pollId = 0;
+        this._refreshLaterId = 0;
         this._cancellable = null;
         this._status = null;
         this._details = null;
+        this._enterId = 0;
+        this._leaveId = 0;
+        this._menuOpenId = 0;
+        this._toggleActivateId = 0;
 
         const assetsDir = dir.get_child('assets');
         this._stateIcons = {};
@@ -164,23 +174,24 @@ class Indicator extends PanelMenu.Button {
         this.menu.addMenuItem(new PopupMenu.PopupSeparatorMenuItem());
 
         this._toggleItem = new PopupMenu.PopupMenuItem('Connect');
-        this._toggleItem.connect('activate', () => this._toggleConnection());
+        this._toggleActivateId = this._toggleItem.connect('activate',
+            () => this._toggleConnection());
         this.menu.addMenuItem(this._toggleItem);
 
         this._tooltip = new Tooltip(this);
 
-        this.connect('enter-event', () => {
+        this._enterId = this.connect('enter-event', () => {
             this._hovered = true;
             this._tooltip.show(buildTooltipText(this._status, this._details));
             this._refresh();
             return Clutter.EVENT_PROPAGATE;
         });
-        this.connect('leave-event', () => {
+        this._leaveId = this.connect('leave-event', () => {
             this._hovered = false;
             this._tooltip.hide();
             return Clutter.EVENT_PROPAGATE;
         });
-        this.menu.connect('open-state-changed', (menu, isOpen) => {
+        this._menuOpenId = this.menu.connect('open-state-changed', (menu, isOpen) => {
             if (isOpen)
                 this._tooltip.hide();
         });
@@ -276,7 +287,12 @@ class Indicator extends PanelMenu.Button {
             return;
 
         // Give the daemon a moment to settle, then refresh.
-        GLib.timeout_add_seconds(GLib.PRIORITY_DEFAULT, 1, () => {
+        if (this._refreshLaterId) {
+            GLib.source_remove(this._refreshLaterId);
+            this._refreshLaterId = 0;
+        }
+        this._refreshLaterId = GLib.timeout_add_seconds(GLib.PRIORITY_DEFAULT, 1, () => {
+            this._refreshLaterId = 0;
             if (!this._destroyed)
                 this._refresh();
             return GLib.SOURCE_REMOVE;
@@ -287,9 +303,31 @@ class Indicator extends PanelMenu.Button {
         this._destroyed = true;
         this._stopPolling();
 
+        if (this._refreshLaterId) {
+            GLib.source_remove(this._refreshLaterId);
+            this._refreshLaterId = 0;
+        }
+
         if (this._cancellable) {
             this._cancellable.cancel();
             this._cancellable = null;
+        }
+
+        if (this._toggleActivateId) {
+            this._toggleItem.disconnect(this._toggleActivateId);
+            this._toggleActivateId = 0;
+        }
+        if (this._menuOpenId) {
+            this.menu.disconnect(this._menuOpenId);
+            this._menuOpenId = 0;
+        }
+        if (this._enterId) {
+            this.disconnect(this._enterId);
+            this._enterId = 0;
+        }
+        if (this._leaveId) {
+            this.disconnect(this._leaveId);
+            this._leaveId = 0;
         }
 
         this._tooltip?.destroy();
