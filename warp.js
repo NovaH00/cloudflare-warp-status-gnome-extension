@@ -3,7 +3,7 @@
  * Interaction with the Cloudflare WARP client (warp-cli) and formatting of
  * the status / connection details shown in the UI.
  *
- * SPDX-License-Identifier: GPL-2.0-or-later
+ * SPDX-License-Identifier: GPL-3.0-or-later
  */
 
 import GLib from 'gi://GLib';
