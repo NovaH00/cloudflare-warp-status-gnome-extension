@@ -1,0 +1,8 @@
+{
+  "name": "Cloudflare WARP Status",
+  "description": "Show the connection status of the Cloudflare WARP (warp-cli) client in the top bar, with connection details on hover.",
+  "uuid": "cloudflarewarpstatus@nova.com",
+  "shell-version": [
+    "46"
+  ]
+}

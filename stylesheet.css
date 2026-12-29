@@ -1,0 +1,11 @@
+/* Hover tooltip */
+.warp-tooltip {
+    background-color: rgba(0, 0, 0, 0.88);
+    border-radius: 8px;
+    padding: 8px 12px;
+}
+
+.warp-tooltip-label {
+    color: #ffffff;
+    font-size: 0.9em;
+}
